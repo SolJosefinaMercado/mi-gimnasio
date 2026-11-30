@@ -37,6 +37,17 @@
   </div>
 </div>
 
+{% if strength_link %}
+<div class="card mb-3 card-strength">
+  <div class="card-body">
+    <h5 class="mb-1"><i class="bi bi-lightning-charge-fill me-1"></i> Movilidad gratis en Valkiria Strength</h5>
+    <p class="text-ink-soft mb-2">Con tu cuota al día tenés el plan de movilidad de 4 semanas en nuestra app de entrenamiento: sesiones guiadas con video, para llegar a la sentadilla de arranque.</p>
+    <a class="btn btn-primary" href="{{ strength_link }}">Empezar ahora</a>
+    <p class="small text-ink-soft mt-2 mb-0">Creás tu contraseña y listo. Si ya tenés cuenta, te sumamos el plan.</p>
+  </div>
+</div>
+{% endif %}
+
 {% if cliente.proximo_vencimiento %}
 <div class="metricas-fila">
   <div class="card metrica-mini">

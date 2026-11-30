@@ -1151,6 +1151,70 @@ def admin_required(view):
 
 # ---------- Identificación de clientes (sin contraseña, solo DNI) ----------
 
+# ---------- Integración con Valkiria Strength (app de entrenamiento) ----------
+# Las dos apps comparten VALKIRIA_SHARED_SECRET. Turnos firma un link para que el cliente
+# cree su cuenta en Strength con el plan de movilidad, y Strength le consulta a Turnos si la
+# cuota sigue vigente (API con la misma clave).
+STRENGTH_URL = os.environ.get("STRENGTH_URL", "").rstrip("/")
+VALKIRIA_SHARED_SECRET = os.environ.get("VALKIRIA_SHARED_SECRET", "")
+STRENGTH_LINK_MINUTOS = 30
+
+
+def cliente_habilitado_strength(cliente):
+    """Activo, con la cuota vigente y con teléfono: puede sumarse a la movilidad en Strength."""
+    return bool(cliente and cliente.activo and not cliente.abono_impago and (cliente.telefono or "").strip())
+
+
+def _firmar_strength(datos):
+    import base64
+
+    cuerpo = base64.urlsafe_b64encode(json.dumps(datos, separators=(",", ":")).encode()).decode().rstrip("=")
+    firma = hmac.new(VALKIRIA_SHARED_SECRET.encode(), cuerpo.encode(), hashlib.sha256).hexdigest()
+    return f"{cuerpo}.{firma}"
+
+
+def link_strength(cliente):
+    """Link de un solo uso (vence en 30 minutos) para crear la cuenta en Strength, o None."""
+    if not (STRENGTH_URL and VALKIRIA_SHARED_SECRET and cliente_habilitado_strength(cliente)):
+        return None
+    vence = int((datetime.now(TZ_LOCAL) + timedelta(minutes=STRENGTH_LINK_MINUTOS)).timestamp())
+    token = _firmar_strength({"c": cliente.id, "n": cliente.nombre, "t": cliente.telefono, "exp": vence})
+    return f"{STRENGTH_URL}/turnos/entrar?token={quote(token)}"
+
+
+def _api_strength_autorizada():
+    clave = request.headers.get("Authorization", "")
+    return bool(VALKIRIA_SHARED_SECRET) and hmac.compare_digest(clave, f"Bearer {VALKIRIA_SHARED_SECRET}")
+
+
+def _cliente_para_strength(cliente):
+    return {
+        "id": cliente.id, "nombre": cliente.nombre, "telefono": cliente.telefono,
+        "activo": cliente.activo, "vigente": cliente_habilitado_strength(cliente),
+        "vence": cliente.proximo_vencimiento.isoformat() if cliente.proximo_vencimiento else None,
+    }
+
+
+@app.get("/api/strength/clientes")
+def api_strength_clientes():
+    """Clientes habilitados (activos, cuota vigente, con teléfono), para importarlos desde Strength."""
+    if not _api_strength_autorizada():
+        return jsonify({"error": "no autorizado"}), 401
+    clientes = [c for c in listar_clientes(get_db(), solo_activos=True) if cliente_habilitado_strength(c)]
+    return jsonify({"clientes": [_cliente_para_strength(c) for c in clientes]})
+
+
+@app.get("/api/strength/clientes/<int:cliente_id>")
+def api_strength_cliente(cliente_id):
+    """Estado de la cuota de un cliente: Strength pausa la movilidad si no está vigente."""
+    if not _api_strength_autorizada():
+        return jsonify({"error": "no autorizado"}), 401
+    cliente = obtener_cliente_por_id(get_db(), cliente_id)
+    if cliente is None:
+        return jsonify({"error": "no existe"}), 404
+    return jsonify(_cliente_para_strength(cliente))
+
+
 def identificar_cliente(cliente):
     session["cliente_dni"] = cliente.dni
     session.permanent = True
@@ -1315,6 +1379,7 @@ def mi_cuenta():
         "mi_cuenta.html", dni=dni, cliente=cliente, inscripciones=inscripciones, buscado=buscado,
         racha=racha,
         planes=listar_planes(db), config=config, whatsapp_link=whatsapp_link, notificaciones=notificaciones,
+        strength_link=link_strength(cliente) if cliente else None,
         ejercicios=ejercicios, grafico_labels=grafico_labels, grafico_series=grafico_series,
     )
 
