@@ -12,7 +12,7 @@ from flask import Flask, g, redirect, render_template, request, session, url_for
 import requests
 from sqlalchemy import (
     Boolean, Column, Date, DateTime, Float, ForeignKey, Integer, MetaData, String,
-    Table, Text, UniqueConstraint, create_engine, inspect, text,
+    Table, Text, UniqueConstraint, create_engine, inspect, select, text,
 )
 from sqlalchemy.exc import IntegrityError
 
@@ -216,6 +216,60 @@ def close_db(exception=None):
     db = g.pop("db", None)
     if db is not None:
         db.close()
+
+
+def _normalizar_url(url):
+    # Render y Neon entregan "postgres://" o "postgresql://"; SQLAlchemy usa el dialecto psycopg (v3)
+    for prefijo in ("postgres://", "postgresql://"):
+        if url.startswith(prefijo):
+            return "postgresql+psycopg://" + url[len(prefijo):]
+    return url
+
+
+def mudar_base_si_corresponde():
+    """Mudanza de base (por ejemplo, de Render a Neon) sin consola.
+
+    Si OLD_DATABASE_URL está cargada y la base nueva (DATABASE_URL) no tiene clientes,
+    copia todas las tablas de la base vieja a la nueva. La base vieja no se toca.
+    Cuando el log dice que terminó, se borra OLD_DATABASE_URL en Render.
+    """
+    old_url = _env_limpio("OLD_DATABASE_URL")
+    if not old_url:
+        return
+    metadata.create_all(engine)
+    with engine.connect() as conn:
+        if conn.execute(text("SELECT COUNT(*) FROM clientes")).scalar():
+            print("[mudanza] La base nueva ya tiene datos: no se copió nada. Borrá OLD_DATABASE_URL.", flush=True)
+            return
+    old_engine = create_engine(_normalizar_url(old_url), pool_pre_ping=True)
+    old_meta = MetaData()
+    old_meta.reflect(bind=old_engine)
+    copiadas = []
+    with old_engine.connect() as src, engine.begin() as dst:
+        # La base nueva puede tener solo lo que se carga al arrancar (frases, configuración): se limpia.
+        for tabla in reversed(metadata.sorted_tables):
+            dst.execute(tabla.delete())
+        for tabla in metadata.sorted_tables:
+            vieja = old_meta.tables.get(tabla.name)
+            if vieja is None:
+                continue
+            columnas = [c.name for c in tabla.columns if c.name in vieja.columns]
+            filas = [dict(f._mapping) for f in src.execute(select(*[vieja.c[c] for c in columnas]))]
+            for inicio in range(0, len(filas), 500):
+                dst.execute(tabla.insert(), filas[inicio:inicio + 500])
+            copiadas.append(f"{tabla.name}: {len(filas)}")
+        if engine.dialect.name == "postgresql":
+            # Que los próximos IDs sigan después de los copiados
+            for tabla in metadata.sorted_tables:
+                pk = list(tabla.primary_key.columns)
+                if len(pk) == 1 and isinstance(pk[0].type, Integer):
+                    dst.execute(text(
+                        f"SELECT setval(pg_get_serial_sequence('\"{tabla.name}\"', '{pk[0].name}'), "
+                        f"COALESCE((SELECT MAX(\"{pk[0].name}\") FROM \"{tabla.name}\"), 1), "
+                        f"(SELECT MAX(\"{pk[0].name}\") FROM \"{tabla.name}\") IS NOT NULL)"
+                    ))
+    old_engine.dispose()
+    print("[mudanza] Datos copiados de la base vieja → " + ", ".join(copiadas), flush=True)
 
 
 def init_db():
@@ -2116,6 +2170,7 @@ def whatsapp_webhook_recibir():
     return jsonify({"status": "ok"}), 200
 
 
+mudar_base_si_corresponde()
 init_db()
 
 if __name__ == "__main__":

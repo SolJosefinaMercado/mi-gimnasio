@@ -50,3 +50,10 @@ Contraseña por defecto: `admin123` (definida en `app.py` con la variable de ent
 - Enviar recordatorios automáticos de vencimiento (email/WhatsApp).
 - Exportar reportes de asistencia y pagos a Excel.
 - Panel con métricas: clientes con más faltas, ingresos mensuales, etc. (ahí podrías reutilizar lo que aprendiste con KNN/Árbol de decisión para predecir abandono de clientes).
+
+## Mudar la base de datos (por ejemplo, de Render a Neon)
+
+1. En Render → el servicio → *Environment*: copiá el valor actual de `DATABASE_URL` en una variable nueva `OLD_DATABASE_URL`.
+2. Cambiá `DATABASE_URL` por la cadena de conexión de la base nueva (en Neon: *Connect* → base `turnos`).
+3. Guardá: al arrancar, la app copia todas las tablas de la base vieja a la nueva (si la nueva no tiene clientes). En *Logs* aparece `[mudanza] Datos copiados…`. La base vieja no se toca.
+4. Revisá que estén los clientes y pagos, y borrá `OLD_DATABASE_URL`. Recién después podés borrar la base vieja de Render.
